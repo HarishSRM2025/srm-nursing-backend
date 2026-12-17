@@ -1,5 +1,7 @@
+require('dotenv').config();
 const express = require("express");
 const cors = require("cors");
+const { allowedOrigins } = require('./config/security');
 const bodyParser = require("body-parser");
 const connectDataBase = require("./config/DBConfig");
 const newsLetterRoutes = require('./route/newsLetter')
@@ -17,13 +19,40 @@ const authRoutes = require('./route/auth')
 const path = require('path')
 const app = express();
 const port = process.env.PORT || 5000;
+const requireAdmin = require('./middleware/requireAdmin');
 
 connectDataBase()
-app.use(cors());
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'Authorization'],
+  maxAge: 600,
+}));
+app.use((req, res, next) => {
+  const origin = req.get('Origin');
+  if (origin && !allowedOrigins.has(origin)) return res.status(403).json({ success: false, message: 'Request origin is not allowed.' });
+  next();
+});
 app.use(express.json());
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')))
+app.use('/api', (req, res, next) => {
+  const isPreflight = req.method === 'OPTIONS';
+  const isSignIn = req.method === 'POST' && /^\/auth\/(signin|login)\/?$/i.test(req.path);
+  const isProtectedGet = req.method === 'GET' && (
+    /(?:^|\/)seed\/?$/i.test(req.path) || req.path.startsWith('/contact') || req.path.startsWith('/enquiry')
+  );
+
+  // Sign-in creates a session; preflight is handled by CORS. All other API
+  // mutations require an active admin session and its CSRF token.
+  if (isPreflight || isSignIn || (req.method === 'GET' && !isProtectedGet)) return next();
+  return requireAdmin(req, res, next);
+});
 app.use('/api/auth', authRoutes)
 app.use('/api/newsletter', newsLetterRoutes)
 app.use('/api/statutes', require('./route/statutes'))
